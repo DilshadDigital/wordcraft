@@ -228,10 +228,22 @@ impl Table {
         // mark when it's empty), never a link, revision mark or symbol's own font.
         for (nc, c) in row.cells.iter_mut().zip(&src.cells) {
             let mark = c.blocks.iter().find_map(|b| b.as_para()).map(|p| p.props_at(0).formatting().without_symbol());
-            if let Some(mark) = mark
-                && let Some(crate::Block::Para(p)) = nc.blocks.first_mut().map(std::sync::Arc::make_mut)
-            {
-                p.mark = mark;
+            let props = c.blocks.iter().find_map(|b| b.as_para()).map(|p| p.props.clone());
+            if let Some(crate::Block::Para(p)) = nc.blocks.first_mut().map(std::sync::Arc::make_mut) {
+                if let Some(mark) = mark {
+                    p.mark = mark;
+                }
+                // The new cell's paragraph keeps the source's paragraph formatting, as in Word:
+                // a numbered column goes on counting, and alignment and direction stay. Tracked
+                // changes, page breaks, frames and drop caps are the source paragraph's own.
+                if let Some(mut props) = props {
+                    props.num_change = None;
+                    props.fmt_change = None;
+                    props.page_break_before = None;
+                    props.frame = None;
+                    props.drop_cap = None;
+                    p.props = props;
+                }
             }
         }
         self.rows.insert(at.min(self.rows.len()), row);
@@ -756,6 +768,26 @@ mod tests {
         assert_eq!(t.rows.len(), 2);
         t.delete_row(99);
         t.delete_col(99);
+    }
+
+    /// A new row's cells keep the source cells' paragraph formatting, so a numbered column goes on
+    /// counting (Tab in the last cell, Insert Row); a tracked change or page break doesn't come.
+    #[test]
+    fn insert_row_keeps_numbering_and_alignment() {
+        let mut p = Paragraph::with_text("1", crate::CharProps::default());
+        p.props.numbering = Some(crate::props::NumRef { num: 3, level: 0 });
+        p.props.align = Some(crate::Align::Center);
+        p.props.bidi = Some(true);
+        p.props.page_break_before = Some(true);
+        let mut t = Table::new(1, 2, 200.0);
+        t.rows[0].cells[0].blocks = vec![para_block(p)];
+        t.insert_row(1, 0);
+        let q = t.rows[1].cells[0].blocks[0].as_para().expect("a paragraph");
+        assert!(q.text.is_empty());
+        assert_eq!(q.props.numbering, Some(crate::props::NumRef { num: 3, level: 0 }));
+        assert_eq!(q.props.align, Some(crate::Align::Center));
+        assert_eq!(q.props.bidi, Some(true));
+        assert_eq!(q.props.page_break_before, None);
     }
 
     /// #6326: a new row's empty cells type in the font formatting of the cells it was copied
